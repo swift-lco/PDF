@@ -5,13 +5,6 @@ import Readers
 import IO
 import PDFCore
 
-public enum PDFVisionError: Error, Sendable {
-    case invalid_document
-    case missing_page(Int)
-    case invalid_page_geometry(Int)
-    case rendering_failed(Int)
-}
-
 /// A Vision result is independent evidence, not a replacement for native PDF text.
 public struct PDFVisionLine: Sendable {
     public let text: String
@@ -56,54 +49,17 @@ public struct PDFVisionReader: Sendable {
     }
 
     public func recognize(_ data: Data) throws -> [PDFVisionPage] {
-        guard let provider = CGDataProvider(data: data as CFData),
-              let document = CGPDFDocument(provider) else {
-            throw PDFVisionError.invalid_document
-        }
+        let document = try PDFPageRenderer.document(data)
+        // 144 dpi nominally, bounded to 4096 pixels on the longer side.
+        let renderer = try PDFPageRenderer(dpi: 144, maxPixels: 4096)
 
         var pages: [PDFVisionPage] = []
         for index in 0..<document.numberOfPages {
-            guard let page = document.page(at: index + 1) else {
-                throw PDFVisionError.missing_page(index)
-            }
-            let mediaBox = page.getBoxRect(.mediaBox)
-            guard mediaBox.width.isFinite, mediaBox.height.isFinite,
-                  mediaBox.width > 0, mediaBox.height > 0 else {
-                throw PDFVisionError.invalid_page_geometry(index)
-            }
-
-            // 144 dpi nominally, bounded to 4096 pixels on the longer side.
-            let scale = min(CGFloat(2), CGFloat(4096) / max(mediaBox.width, mediaBox.height))
-            let width = max(1, Int((mediaBox.width * scale).rounded(.up)))
-            let height = max(1, Int((mediaBox.height * scale).rounded(.up)))
-            guard let context = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else {
-                throw PDFVisionError.rendering_failed(index)
-            }
-
-            let canvas = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
-            context.setFillColor(CGColor(gray: 1, alpha: 1))
-            context.fill(canvas)
-            let pdfToImage = page.getDrawingTransform(
-                .mediaBox,
-                rect: canvas,
-                rotate: 0,
-                preserveAspectRatio: true
-            )
-            context.saveGState()
-            context.concatenate(pdfToImage)
-            context.drawPDFPage(page)
-            context.restoreGState()
-            guard let image = context.makeImage() else {
-                throw PDFVisionError.rendering_failed(index)
-            }
+            let rendering = try renderer.rasterize(document, pageIndex: index)
+            let image = rendering.image
+            let width = image.width
+            let height = image.height
+            let pdfToImage = rendering.pageToImage
 
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate

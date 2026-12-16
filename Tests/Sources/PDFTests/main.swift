@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import CoreText
+import ImageIO
 import IO
 import Position
 import Primitives
@@ -20,6 +21,7 @@ struct PDFTests {
         try testModelInvariants()
         try testLineObservationAndSchema()
         try testNativePDFNavigation()
+        try testRenderingAndImages()
         try testIntegratedVision()
         print("t_pdf: passed")
     }
@@ -270,6 +272,178 @@ struct PDFTests {
             _ = try native.incorporating(evidence)
             throw TestFailure.unexpected_result("cross-document OCR accepted")
         } catch PDFVisionIntegrationError.source_mismatch {}
+    }
+
+    private static func testRenderingAndImages() throws {
+        let imageOnly = try makeImageOnlyPDF()
+
+        let actual = try PDFPageRenderer(dpi: 72).render(imageOnly)
+        guard actual.count == 1,
+              actual[0].pixelWidth == 600, actual[0].pixelHeight == 800,
+              let decoded = decodePNG(actual[0].png),
+              decoded.width == 600, decoded.height == 800 else {
+            throw TestFailure.unexpected_result("72 dpi render size")
+        }
+        let bounded = try PDFPageRenderer(dpi: 144, maxPixels: 1000).render(imageOnly, pages: [0])
+        guard bounded.count == 1,
+              bounded[0].pixelWidth == 750, bounded[0].pixelHeight == 1000,
+              abs(bounded[0].scale - 1.25) < 0.0001 else {
+            throw TestFailure.unexpected_result("render pixel bound")
+        }
+        do {
+            _ = try PDFPageRenderer().render(imageOnly, pages: [1])
+            throw TestFailure.unexpected_result("render of a missing page")
+        } catch PDFRenderError.missing_page(1) {}
+
+        let blank = try PDFImageExtractor().extract(try makeBlankPDF())
+        guard blank.images.isEmpty, blank.skipped.isEmpty else {
+            throw TestFailure.unexpected_result("blank PDF images")
+        }
+
+        // The same image on two pages is reported once, with both pages.
+        let shared = try PDFImageExtractor().extract(try makeTwoPageImagePDF())
+        guard shared.skipped.isEmpty, shared.images.count == 1,
+              let image = shared.images.first,
+              image.pageIndices == [0, 1],
+              image.width == 1200, image.height == 1600,
+              image.fingerprint == .fingerprint(for: image.data),
+              let pixels = decodePNGOrJPEG(image.data),
+              pixels.width == 1200, pixels.height == 1600 else {
+            throw TestFailure.unexpected_result("shared image extraction")
+        }
+        if image.hasMask, !image.maskApplied {
+            throw TestFailure.unexpected_result("shared image mask not applied")
+        }
+
+        // A soft mask becomes the PNG's alpha channel.
+        let masked = try PDFImageExtractor().extract(try makeMaskedImagePDF())
+        guard masked.images.count == 1,
+              let maskedImage = masked.images.first,
+              maskedImage.hasMask, maskedImage.maskApplied,
+              maskedImage.format == .png,
+              let alpha = alphaSamples(maskedImage.data),
+              alpha.width == 100, alpha.height == 100,
+              alpha.at(10, 50) > 250, alpha.at(90, 50) < 5 else {
+            throw TestFailure.unexpected_result("soft mask as alpha")
+        }
+    }
+
+    private static func decodePNG(
+        _ data: Data
+    ) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == "public.png" else {
+            return nil
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    private static func decodePNGOrJPEG(
+        _ data: Data
+    ) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    private struct AlphaPlane {
+        let width: Int
+        let height: Int
+        let samples: [UInt8]
+
+        /// Alpha at pixel (x, y), y counted from the top.
+        func at(_ x: Int, _ y: Int) -> UInt8 {
+            samples[(y * width + x) * 4 + 3]
+        }
+    }
+
+    private static func alphaSamples(
+        _ data: Data
+    ) -> AlphaPlane? {
+        guard let image = decodePNG(data) else { return nil }
+        let width = image.width
+        let height = image.height
+        var samples = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = samples.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                return false
+            }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        return drawn ? AlphaPlane(width: width, height: height, samples: samples) : nil
+    }
+
+    private static func pdf(
+        pages: Int,
+        draw: (CGContext, CGRect) -> Void
+    ) throws -> Data {
+        let output = NSMutableData()
+        guard let consumer = CGDataConsumer(data: output as CFMutableData) else {
+            throw TestFailure.fixture_unavailable
+        }
+        var bounds = CGRect(x: 0, y: 0, width: 600, height: 800)
+        guard let pdf = CGContext(consumer: consumer, mediaBox: &bounds, nil) else {
+            throw TestFailure.fixture_unavailable
+        }
+        for _ in 0..<pages {
+            pdf.beginPDFPage(nil)
+            draw(pdf, bounds)
+            pdf.endPDFPage()
+        }
+        pdf.closePDF()
+        return output as Data
+    }
+
+    private static func makeTwoPageImagePDF() throws -> Data {
+        guard let bitmap = CGContext(
+            data: nil,
+            width: 1200,
+            height: 1600,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else {
+            throw TestFailure.fixture_unavailable
+        }
+        bitmap.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: 1200, height: 1600))
+        bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
+        bitmap.fill(CGRect(x: 100, y: 100, width: 400, height: 300))
+        guard let image = bitmap.makeImage() else { throw TestFailure.fixture_unavailable }
+        return try pdf(pages: 2) { context, bounds in
+            context.draw(image, in: bounds)
+        }
+    }
+
+    /// Left half opaque red, right half fully transparent.
+    private static func makeMaskedImagePDF() throws -> Data {
+        guard let bitmap = CGContext(
+            data: nil,
+            width: 100,
+            height: 100,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw TestFailure.fixture_unavailable
+        }
+        bitmap.clear(CGRect(x: 0, y: 0, width: 100, height: 100))
+        bitmap.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: 50, height: 100))
+        guard let image = bitmap.makeImage() else { throw TestFailure.fixture_unavailable }
+        return try pdf(pages: 1) { context, _ in
+            context.draw(image, in: CGRect(x: 100, y: 100, width: 200, height: 200))
+        }
     }
 
     private static func makeBlankPDF() throws -> Data {

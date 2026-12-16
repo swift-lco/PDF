@@ -11,6 +11,7 @@ let package = Package(
         .library(name: "PDF", targets: ["PDF"]),
         .library(name: "PDFCore", targets: ["PDFCore"]),
         .library(name: "PDFApple", targets: ["PDFApple"]),
+        .executable(name: "pdf", targets: ["PDFCLI"]),
     ],
     dependencies: [
         .package(url: "https://github.com/swift-lco/Primitives.git", branch: "master"),
@@ -18,6 +19,8 @@ let package = Package(
         .package(url: "https://github.com/swift-lco/IO.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Readers.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Schema.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Writers.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Arguments.git", branch: "master"),
     ],
     targets: [
         .target(
@@ -42,6 +45,18 @@ let package = Package(
         .target(
             name: "PDF",
             dependencies: ["PDFCore", "PDFApple"]
+        ),
+
+        // the `pdf` command line
+        .executableTarget(
+            name: "PDFCLI",
+            dependencies: [
+                "PDFCore",
+                "PDFApple",
+                .product(name: "Arguments", package: "Arguments"),
+                .product(name: "Readers", package: "Readers"),
+                .product(name: "Writers", package: "Writers"),
+            ]
         ),
     ],
     swiftLanguageModes: [.v6]
