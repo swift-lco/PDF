@@ -21,6 +21,7 @@ struct PDFTests {
         try testModelInvariants()
         try testLineObservationAndSchema()
         try testNativePDFNavigation()
+        try testOpening()
         try testRenderingAndImages()
         try testIntegratedVision()
         print("t_pdf: passed")
@@ -176,6 +177,21 @@ struct PDFTests {
               document.nodes(onPage: 2).isEmpty else {
             throw TestFailure.unexpected_result("region and page filtering")
         }
+    }
+
+    private static func testOpening() throws {
+        let data = try makePDFDocument()
+        let whole = try PDFReader.read(data)
+        let opening = try PDFOpening(data, pages: 1)
+        guard opening.pageCount == whole.pages.count,
+              opening.pages.count == 1,
+              opening.pages[0] == whole.pages[0].textSnapshots.first?.text ?? "" else {
+            throw TestFailure.unexpected_result("opening pages")
+        }
+        do {
+            _ = try PDFOpening(Data("no pdf".utf8))
+            throw TestFailure.unexpected_result("opening of something else")
+        } catch PDFReadError.invalid_document {}
     }
 
     private static func testIntegratedVision() throws {
