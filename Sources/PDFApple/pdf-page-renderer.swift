@@ -127,12 +127,14 @@ public struct PDFPageRenderer: Sendable {
         let canvas = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(canvas)
+        // getDrawingTransform only shrinks: a larger rect centres the page at 72 dpi.
+        // So fit the page at its own size, then scale.
         let pageToImage = page.getDrawingTransform(
             .mediaBox,
-            rect: canvas,
+            rect: CGRect(x: 0, y: 0, width: canvas.width / scale, height: canvas.height / scale),
             rotate: 0,
             preserveAspectRatio: true
-        )
+        ).concatenating(CGAffineTransform(scaleX: scale, y: scale))
         context.saveGState()
         context.concatenate(pageToImage)
         context.drawPDFPage(page)

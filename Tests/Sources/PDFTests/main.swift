@@ -290,6 +290,28 @@ struct PDFTests {
         } catch PDFVisionIntegrationError.source_mismatch {}
     }
 
+    /// Width in pixels of everything darker than mid-grey.
+    private static func inkWidth(_ image: CGImage) -> Int? {
+        var pixels = [UInt8](repeating: 255, count: image.width * image.height)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: image.width,
+                height: image.height,
+                bitsPerComponent: 8,
+                bytesPerRow: image.width,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return true
+        }
+        guard drawn else { return nil }
+        let columns = pixels.indices.lazy.filter { pixels[$0] < 128 }.map { $0 % image.width }
+        guard let first = columns.min(), let last = columns.max() else { return nil }
+        return last - first + 1
+    }
+
     private static func testRenderingAndImages() throws {
         let imageOnly = try makeImageOnlyPDF()
 
@@ -299,6 +321,12 @@ struct PDFTests {
               let decoded = decodePNG(actual[0].png),
               decoded.width == 600, decoded.height == 800 else {
             throw TestFailure.unexpected_result("72 dpi render size")
+        }
+        let doubled = try PDFPageRenderer(dpi: 144).render(imageOnly)
+        guard let enlarged = decodePNG(doubled[0].png),
+              let ink = inkWidth(decoded), let enlargedInk = inkWidth(enlarged),
+              abs(Double(enlargedInk) / Double(ink) - 2) < 0.1 else {
+            throw TestFailure.unexpected_result("page content does not grow with the dpi")
         }
         let bounded = try PDFPageRenderer(dpi: 144, maxPixels: 1000).render(imageOnly, pages: [0])
         guard bounded.count == 1,

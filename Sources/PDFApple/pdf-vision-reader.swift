@@ -50,8 +50,8 @@ public struct PDFVisionReader: Sendable {
 
     public func recognize(_ data: Data) throws -> [PDFVisionPage] {
         let document = try PDFPageRenderer.document(data)
-        // 144 dpi nominally, bounded to 4096 pixels on the longer side.
-        let renderer = try PDFPageRenderer(dpi: 144, maxPixels: 4096)
+        // 300 dpi, the usual scan resolution, bounded to 4096 pixels on the longer side.
+        let renderer = try PDFPageRenderer(dpi: 300, maxPixels: 4096)
 
         var pages: [PDFVisionPage] = []
         for index in 0..<document.numberOfPages {
